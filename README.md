@@ -1,21 +1,79 @@
-to do list:
-1. DB-based slot availability check
-2. Business hours validation
-3. Fix modify flow (safe)
-4. Slot suggestion
-5. Customers table
-6. Admin panel
-7. Frontend
-8. TTS
+# 🎙️ AI Salon Voice Booking Agent
 
+A real-time AI-powered voice assistant that handles salon appointment bookings via phone calls using Twilio, Deepgram, and Gemini.
 
-make a entirely new project in google ai studio and then get a new api key :)
+---
 
-issues faced:
-Budget constraints for twilio, openAI API, and also Gemini API
-LLM wasn't responding (solved)
-LLM responded dumb (solved)
-LLM failed many time due to resource exhaustion (solved)
-couldn't get the AI to stop hallucinating till very later in the development ! (solved)
-I was treating bytes as file path, and due to which I couldn't get to stream the voice on call.
-api quota exhaustion !
+## 🚀 Features
+
+* 📞 Real-time voice interaction (Twilio Media Streams)
+* 🧠 AI-powered conversation (Gemini)
+* 🎧 Speech-to-text (Deepgram)
+* 🔊 Text-to-speech with barge-in support
+* 📅 Multi-service booking (haircut, facial)
+* 🔁 Modify / cancel appointments
+* 🧠 Context-aware conversation handling
+* ⚡ Low-latency streaming responses
+
+---
+
+## 🏗️ Tech Stack
+
+* FastAPI
+* Twilio
+* Deepgram
+* Google Gemini API
+* Python
+
+---
+
+## ⚙️ Setup
+
+```bash
+git clone https://github.com/your-username/salon-voice-ai-agent.git
+cd salon-voice-ai-agent
+
+pip install -r requirements.txt
+```
+
+Create `.env`:
+
+```
+DEEPGRAM_API_KEY=your_key
+GEMINI_API_KEY=your_key
+TWILIO_ACCOUNT_SID=your_sid
+TWILIO_AUTH_TOKEN=your_token
+```
+
+Run:
+
+```bash
+uvicorn app.main:app --reload
+```
+
+---
+
+## 📞 How It Works
+
+1. User calls Twilio number
+2. Audio streamed to backend via WebSocket
+3. Deepgram transcribes speech
+4. Gemini processes intent
+5. System handles booking logic
+6. Response streamed back as audio
+
+---
+
+## 🎯 Use Case
+
+Automate salon appointment booking with a real-time AI receptionist that:
+
+* handles calls 24/7
+* reduces manual workload
+* improves customer experience
+
+---
+
+## 📌 Status
+
+Production-grade MVP 🚀
