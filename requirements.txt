@@ -1,0 +1,14 @@
+fastapi
+uvicorn
+python-dotenv
+python-multipart
+pymongo
+twilio
+deepgram-sdk
+google-genai
+elevenlabs
+requests
+websockets
+groq
+google-generativeai
+python-dotenv
