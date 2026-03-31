@@ -1,37 +1,41 @@
-import httpx
 import os
-from dotenv import load_dotenv
+import io
+import asyncio
+from deepgram import DeepgramClient
+from pydub import AudioSegment
 
-load_dotenv()
-
-ELEVEN_API_KEY = os.getenv("ELEVENLABS_API_KEY")
-VOICE_ID = os.getenv("ELEVEN_VOICE_ID")
+deepgram = DeepgramClient(os.getenv("DEEPGRAM_API_KEY"))
 
 
 async def stream_speech(text: str):
-    """Async TTS streaming via ElevenLabs. Yields audio chunks."""
-    url = f"https://api.elevenlabs.io/v1/text-to-speech/{VOICE_ID}/stream?output_format=ulaw_8000"
+    """Deepgram TTS → convert → stream in chunks (Twilio compatible)"""
+    try:
+        # 🔹 Step 1: Generate TTS
+        response = await deepgram.speak.v1.audio.generate(
+            text=text,
+            model="aura-asteria-en",
+        )
 
-    headers = {
-        "xi-api-key": ELEVEN_API_KEY,
-        "Content-Type": "application/json"
-    }
+        audio_bytes = response.stream.read()
 
-    payload = {
-        "text": text,
-        "model_id": "eleven_turbo_v2_5",
-        "voice_settings": {
-            "stability": 0.5,
-            "similarity_boost": 0.75
-        }
-    }
+        # 🔹 Step 2: Convert to mulaw 8kHz (Twilio requirement)
+        audio = AudioSegment.from_file(io.BytesIO(audio_bytes), format="wav")
+        audio = audio.set_frame_rate(8000).set_channels(1)
 
-    async with httpx.AsyncClient() as client:
-        async with client.stream("POST", url, json=payload, headers=headers, timeout=30.0) as response:
-            if response.status_code != 200:
-                body = await response.aread()
-                raise Exception(f"TTS Error: {body.decode()}")
+        buffer = io.BytesIO()
+        audio.export(buffer, format="wav", codec="pcm_mulaw")
 
-            async for chunk in response.aiter_bytes(chunk_size=320):
-                if chunk:
-                    yield chunk
+        mulaw_audio = buffer.getvalue()
+
+        # 🔹 Step 3: Stream in chunks (like ElevenLabs)
+        chunk_size = 320  # Twilio-friendly
+
+        for i in range(0, len(mulaw_audio), chunk_size):
+            chunk = mulaw_audio[i:i + chunk_size]
+            if chunk:
+                yield chunk
+                await asyncio.sleep(0.02)  # simulate real-time streaming
+
+    except Exception as e:
+        print("❌ Deepgram TTS Error:", e)
+        return
