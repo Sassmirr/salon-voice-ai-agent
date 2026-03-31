@@ -51,6 +51,25 @@ async def audio_stream(websocket: WebSocket):
     # ── Dedup: avoid processing the same text twice ──
     last_processed_text = ""
 
+    # ── Connection state flag (set to False on stop/disconnect) ──
+    ws_alive = True
+
+    async def safe_ws_send(payload_dict: dict):
+        """Send JSON to Twilio WebSocket. Returns False if connection is dead."""
+        nonlocal ws_alive
+        if not ws_alive:
+            return False
+        if websocket.client_state != WebSocketState.CONNECTED:
+            ws_alive = False
+            return False
+        try:
+            await websocket.send_text(json.dumps(payload_dict))
+            return True
+        except Exception as e:
+            print(f"⚠️ WebSocket send failed (connection closed): {e}")
+            ws_alive = False
+            return False
+
     try:
         async with websockets.connect(
             DEEPGRAM_URL,
@@ -62,20 +81,17 @@ async def audio_stream(websocket: WebSocket):
             async def send_clear_audio():
                 """Send Twilio 'clear' event to stop any queued/playing audio."""
                 nonlocal is_speaking
-                if session_id and websocket.client_state == WebSocketState.CONNECTED:
-                    try:
-                        await websocket.send_text(json.dumps({
-                            "event": "clear",
-                            "streamSid": session_id
-                        }))
-                    except Exception as e:
-                        print(f"⚠️ Clear audio error: {e}")
+                if session_id:
+                    await safe_ws_send({
+                        "event": "clear",
+                        "streamSid": session_id
+                    })
                 is_speaking = False
 
             async def stream_audio(ai_text: str):
                 """Stream TTS audio to Twilio. Checks for barge-in at every chunk."""
                 nonlocal is_speaking
-                if not session_id:
+                if not session_id or not ws_alive:
                     return
 
                 is_speaking = True
@@ -83,8 +99,8 @@ async def audio_stream(websocket: WebSocket):
                 buffer = b""
 
                 try:
-                    for chunk in stream_speech(ai_text):
-                        if barge_in_event.is_set():
+                    async for chunk in stream_speech(ai_text):
+                        if barge_in_event.is_set() or not ws_alive:
                             print("🛑 Barge-in: stopping TTS mid-stream")
                             await send_clear_audio()
                             return
@@ -92,7 +108,7 @@ async def audio_stream(websocket: WebSocket):
                         buffer += chunk
 
                         while len(buffer) >= 160:
-                            if websocket.client_state != WebSocketState.CONNECTED:
+                            if not ws_alive:
                                 is_speaking = False
                                 return
                             if barge_in_event.is_set():
@@ -103,22 +119,25 @@ async def audio_stream(websocket: WebSocket):
                             buffer = buffer[160:]
                             payload = base64.b64encode(frame).decode("utf-8")
 
-                            await websocket.send_text(json.dumps({
+                            sent = await safe_ws_send({
                                 "event": "media",
                                 "streamSid": session_id,
                                 "media": {"payload": payload}
-                            }))
+                            })
+                            if not sent:
+                                is_speaking = False
+                                return
                             await asyncio.sleep(0.018)
 
                     # Flush remaining bytes
-                    if buffer and websocket.client_state == WebSocketState.CONNECTED and not barge_in_event.is_set():
+                    if buffer and ws_alive and not barge_in_event.is_set():
                         frame = buffer.ljust(160, b"\x00")
                         payload = base64.b64encode(frame).decode("utf-8")
-                        await websocket.send_text(json.dumps({
+                        await safe_ws_send({
                             "event": "media",
                             "streamSid": session_id,
                             "media": {"payload": payload}
-                        }))
+                        })
 
                 except Exception as e:
                     print("❌ TTS Streaming Error:", e)
@@ -155,7 +174,8 @@ async def audio_stream(websocket: WebSocket):
                     from app.services.session_service import add_to_history
                     add_to_history(phone_number, "agent", ai_response)
 
-                    await stream_audio(ai_response)
+                    if ws_alive:
+                        await stream_audio(ai_response)
 
             async def schedule_processing():
                 """Short debounce then process. Catches rapid-fire speech_finals."""
@@ -238,20 +258,34 @@ async def audio_stream(websocket: WebSocket):
 
                         try:
                             from app.services.customer_service import get_or_create_customer
+                            from app.services.session_service import get_session
+                            from app.utils.name_utils import is_valid_name
                             customer = await asyncio.to_thread(get_or_create_customer, phone_number)
                             print(f"👤 Customer: {customer}")
+
+                            # Pre-populate session with known customer name (only if valid)
+                            if customer and customer.name and is_valid_name(customer.name):
+                                session = get_session(phone_number)
+                                session["name"] = customer.name
+                                session["db_customer_name"] = customer.name
+                                print(f"✅ Returning customer: {customer.name}")
+                            elif customer and customer.name:
+                                print(f"⚠️ Invalid name in DB rejected: '{customer.name}'")
                         except Exception as e:
                             print(f"⚠️ Customer lookup error: {e}")
 
                     elif event == "stop":
                         print("⏹️ Twilio stream stopped")
+                        ws_alive = False
                         break
 
                 except WebSocketDisconnect:
                     print("📞 Caller disconnected")
+                    ws_alive = False
                     break
 
     except Exception as e:
         print("❌ Stream error:", e)
     finally:
+        ws_alive = False
         print("🔌 Closing audio stream")

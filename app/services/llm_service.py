@@ -27,13 +27,23 @@ INTENT must be one of:
 - modification (user wants to CHANGE an existing appointment — "change to", "switch to", "move to")
 - confirmation (user says yes/okay/sure/confirm/go ahead — with NO new booking details)
 - decline (user says no/nothing/not now/no thanks/never mind/that's all)
-- greeting (user says hi/hello/hey)
+- greeting (user says hi/hello/hey — ONLY when there is no active booking context)
 - gratitude (user says thank you/thanks)
 - farewell (user says bye/goodbye/see you/talk later)
 - query (user asks about services/prices/hours/location/gender OR asks about their existing appointments/bookings)
 - other (anything else)
 
-CONTEXT RESOLUTION (CRITICAL):
+CONTEXT AWARENESS (CRITICAL — READ THIS FIRST):
+- You are given a "waiting_for" field that tells you what the agent just asked for
+- If waiting_for=name → the user's message is MOST LIKELY their name. Extract it as name=<their message>, intent=other
+- If waiting_for=date → try to interpret the message as a date. intent=booking
+- If waiting_for=time → try to interpret the message as a time. intent=booking
+- If waiting_for=service → try to interpret the message as a service name. intent=booking
+- If waiting_for=confirmation → "yes"/"sure"/"okay" → intent=confirmation, confirmed=true
+- The waiting_for hint is STRONG but not absolute. If the user clearly changes topic (e.g. "cancel my appointment" while waiting_for=name), follow the user's actual intent.
+- When there is an active booking in progress (service/date/time set), do NOT classify ambiguous inputs as "greeting"
+
+CONTEXT RESOLUTION:
 - You are given conversation history and current booking state
 - If user says "same time" → extract the ACTUAL time from history/state (e.g. "4pm"), NOT the literal "same time"
 - If user says "same day" / "same date" → extract the ACTUAL date from history/state, NOT the literal
@@ -45,10 +55,13 @@ MULTI-SERVICE:
 - If user mentions multiple services ("haircut and facial"), extract ONLY the first one
 - The system handles the rest via a pending queue
 
-Rules:
-- Only extract what the user EXPLICITLY says or what you can resolve from context
+CRITICAL RULES:
+- ONLY extract what the user EXPLICITLY says in their NEW message
+- DO NOT repeat or echo back values from the booking state or conversation history
+- If a field is already in the booking state and the user did NOT mention it again, output "none" for that field
 - Use "none" (lowercase) if not mentioned and not resolvable
-- confirmed=true ONLY if intent is "confirmation" AND user gave no new service/date/time
+- Keep relative dates exactly as spoken: "today" → "today", "tomorrow" → "tomorrow". Do NOT convert to absolute dates like "March 31st"
+- For confirmation: when user just says "yes"/"sure"/"okay"/"go ahead" → intent=confirmation, confirmed=true, ALL other fields = none
 - "cancel all" / "cancel everything" → cancel_all (NOT cancellation)
 
 Return EXACTLY this format, one field per line, nothing else:
@@ -158,6 +171,46 @@ time=none
 name=none
 confirmed=false
 
+User: "yes" (when booking state has service=haircut, date=today, time=2pm, name=Samir)
+intent=confirmation
+service=none
+date=none
+time=none
+name=none
+confirmed=true
+
+User: "sure go ahead" (when booking state has service=facial, date=tomorrow, time=3pm)
+intent=confirmation
+service=none
+date=none
+time=none
+name=none
+confirmed=true
+
+User: "samir" (when waiting_for=name)
+intent=other
+service=none
+date=none
+time=none
+name=samir
+confirmed=false
+
+User: "today" (when waiting_for=date)
+intent=booking
+service=none
+date=today
+time=none
+name=none
+confirmed=false
+
+User: "2 pm" (when waiting_for=time)
+intent=booking
+service=none
+date=none
+time=2pm
+name=none
+confirmed=false
+
 Now extract from the user's message:"""
 
 
@@ -183,7 +236,7 @@ def call_llm_extract(user_text: str, history_text: str = "", session_context: st
     user_message += f"Now extract from this new message: {user_text}"
 
     response = client.chat.completions.create(
-        model="llama-3.3-70b-versatile",
+        model="llama-3.1-8b-instant",
         messages=[
             {"role": "system", "content": EXTRACTION_PROMPT},
             {"role": "user", "content": user_message}
@@ -247,6 +300,8 @@ async def generate_ai_response(user_text, session):
 
         # Build current session state for context resolution
         state_parts = []
+        if session.get("waiting_for"):
+            state_parts.append(f"waiting_for={session['waiting_for']}")
         if session.get("service"):
             state_parts.append(f"service={session['service']}")
         if session.get("date"):

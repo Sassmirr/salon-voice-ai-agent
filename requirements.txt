@@ -8,6 +8,7 @@ deepgram-sdk
 google-genai
 elevenlabs
 requests
+httpx
 websockets
 groq
 google-generativeai

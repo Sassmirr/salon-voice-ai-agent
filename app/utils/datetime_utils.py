@@ -26,10 +26,12 @@ def normalize_date(date_str: str):
         print(f"⚠️ Impossible date rejected: {date_str}")
         return None
 
+    # Use 'current_period' instead of 'future' to prevent
+    # "March 31st" on March 31st from jumping to next year
     parsed = dateparser.parse(
         date_str,
         settings={
-            'PREFER_DATES_FROM': 'future',
+            'PREFER_DATES_FROM': 'current_period',
             'RELATIVE_BASE': datetime.now(),
         }
     )
@@ -37,7 +39,23 @@ def normalize_date(date_str: str):
     if not parsed:
         return None
 
-    return parsed.date()
+    result = parsed.date()
+    today = date.today()
+
+    # Guard: if the parsed date is in the past (before today),
+    # try again with 'future' preference for relative dates
+    if result < today:
+        parsed_future = dateparser.parse(
+            date_str,
+            settings={
+                'PREFER_DATES_FROM': 'future',
+                'RELATIVE_BASE': datetime.now(),
+            }
+        )
+        if parsed_future:
+            result = parsed_future.date()
+
+    return result
 
 
 def _detect_impossible_date(date_str: str) -> bool:

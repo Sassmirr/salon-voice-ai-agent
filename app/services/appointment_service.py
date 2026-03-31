@@ -29,16 +29,17 @@ def create_appointment(data: dict):
 
 
 def get_user_appointments(phone_number: str):
-    """Get active (booked) appointments that haven't passed yet."""
+    """Get active (booked) appointments that haven't passed yet. Deduped by (service, date, time)."""
     db = SessionLocal()
     try:
         appointments = db.query(Appointment).filter(
             Appointment.phone_number == phone_number,
             Appointment.status == "booked"
-        ).all()
+        ).order_by(Appointment.date, Appointment.time).all()
 
         now = datetime.now()
         active = []
+        seen = set()  # Dedup key: (service, date, time)
 
         for a in appointments:
             # Filter out past appointments — auto-mark them as completed
@@ -47,6 +48,11 @@ def get_user_appointments(phone_number: str):
                 a.status = "completed"
                 db.commit()
                 continue
+
+            dedup_key = (a.service, a.date, a.time)
+            if dedup_key in seen:
+                continue
+            seen.add(dedup_key)
 
             active.append({
                 "id": a.id,

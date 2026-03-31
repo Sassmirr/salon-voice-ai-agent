@@ -1,4 +1,4 @@
-import requests
+import httpx
 import os
 from dotenv import load_dotenv
 
@@ -8,8 +8,8 @@ ELEVEN_API_KEY = os.getenv("ELEVENLABS_API_KEY")
 VOICE_ID = os.getenv("ELEVEN_VOICE_ID")
 
 
-def stream_speech(text: str):
-    # output_format must be a query parameter, NOT in the JSON body
+async def stream_speech(text: str):
+    """Async TTS streaming via ElevenLabs. Yields audio chunks."""
     url = f"https://api.elevenlabs.io/v1/text-to-speech/{VOICE_ID}/stream?output_format=ulaw_8000"
 
     headers = {
@@ -26,11 +26,12 @@ def stream_speech(text: str):
         }
     }
 
-    response = requests.post(url, json=payload, headers=headers, stream=True)
+    async with httpx.AsyncClient() as client:
+        async with client.stream("POST", url, json=payload, headers=headers, timeout=30.0) as response:
+            if response.status_code != 200:
+                body = await response.aread()
+                raise Exception(f"TTS Error: {body.decode()}")
 
-    if response.status_code != 200:
-        raise Exception(f"TTS Error: {response.text}")
-
-    for chunk in response.iter_content(chunk_size=320):  # 🔥 small chunks
-        if chunk:
-            yield chunk
+            async for chunk in response.aiter_bytes(chunk_size=320):
+                if chunk:
+                    yield chunk
