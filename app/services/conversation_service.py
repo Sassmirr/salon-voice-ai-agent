@@ -48,8 +48,8 @@ def fmt_appointment(appt):
     return f"{appt['service']} on {d} at {t}"
 
 
-def get_services_spoken():
-    services = get_all_services()
+async def get_services_spoken():
+    services = await asyncio.to_thread(get_all_services)
     if not services:
         return "haircuts, facials, and hair spa treatments"
     names = [s.name for s in services]
@@ -58,14 +58,14 @@ def get_services_spoken():
     return ", ".join(names[:-1]) + f", and {names[-1]}"
 
 
-def _get_valid_service_names():
+async def _get_valid_service_names():
     """Returns set of valid service names from DB (lowercase)."""
-    services = get_all_services()
+    services = await asyncio.to_thread(get_all_services)
     return {s.name.lower() for s in services} if services else set()
 
 
-def get_prices_spoken():
-    services = get_all_services()
+async def get_prices_spoken():
+    services = await asyncio.to_thread(get_all_services)
     if not services:
         return "Please ask our staff for current pricing."
     parts = [f"{s.name} is {s.price} rupees" for s in services]
@@ -74,8 +74,8 @@ def get_prices_spoken():
     return ", ".join(parts[:-1]) + f", and {parts[-1]}"
 
 
-def get_gender_spoken():
-    services = get_all_services()
+async def get_gender_spoken():
+    services = await asyncio.to_thread(get_all_services)
     if not services:
         return "All our services are available for everyone."
     gender_groups = {}
@@ -158,7 +158,7 @@ def _match_appointments(appointments: list, service=None, date_str=None, time_st
     return matches
 
 
-def _cancel_matched(phone_number: str, matched: list) -> tuple[list, list]:
+async def _cancel_matched(phone_number: str, matched: list) -> tuple[list, list]:
     """Cancel a list of matched appointments. Returns (cancelled, errors)."""
     cancelled = []
     errors = []
@@ -182,7 +182,7 @@ async def _handle_smart_cancellation(session, phone_number, ai_data, text_lower)
 
     # ── Check for "cancel all" phrases ──
     if any(w in text_lower for w in ["all", "everything", "every"]):
-        cancelled = cancel_all_appointments(phone_number)
+        cancelled = await asyncio.to_thread(cancel_all_appointments, phone_number)
         reset_session(phone_number)
         if not cancelled:
             return "You don't have any active bookings to cancel."
@@ -192,7 +192,7 @@ async def _handle_smart_cancellation(session, phone_number, ai_data, text_lower)
         return f"All done! Cancelled {n} appointment{'s' if n > 1 else ''}. Anything else?"
 
     # ── Get all active appointments ──
-    existing = get_user_appointments(phone_number)
+    existing = await asyncio.to_thread(get_user_appointments, phone_number)
     if not existing:
         session["pending_cancel_candidates"] = None
         return "You don't have any active bookings to cancel."
@@ -227,7 +227,7 @@ async def _handle_smart_cancellation(session, phone_number, ai_data, text_lower)
 
     # ── Exactly 1 match → cancel immediately ──
     if len(matched) == 1:
-        cancelled, _ = _cancel_matched(phone_number, matched)
+        cancelled, _ = await _cancel_matched(phone_number, matched)
         if cancelled:
             session["pending_cancel_candidates"] = None
             reset_session(phone_number)
@@ -240,7 +240,7 @@ async def _handle_smart_cancellation(session, phone_number, ai_data, text_lower)
 
     # ── Multiple matches → cancel all matched ──
     if len(matched) > 1:
-        cancelled, _ = _cancel_matched(phone_number, matched)
+        cancelled, _ = await _cancel_matched(phone_number, matched)
         if cancelled:
             session["pending_cancel_candidates"] = None
             reset_session(phone_number)
@@ -312,7 +312,7 @@ async def _resolve_pending_cancellation(session, phone_number, user_text):
             return None  # Can't resolve — fall through to normal flow
 
     if len(matched) == 1:
-        cancelled, _ = _cancel_matched(phone_number, matched)
+        cancelled, _ = await _cancel_matched(phone_number, matched)
         if cancelled:
             session["pending_cancel_candidates"] = None
             reset_session(phone_number)
@@ -322,7 +322,7 @@ async def _resolve_pending_cancellation(session, phone_number, user_text):
                 f"Cancelled your {fmt_appointment(cancelled[0])}. Need anything else?",
             )
     elif len(matched) > 1:
-        cancelled, _ = _cancel_matched(phone_number, matched)
+        cancelled, _ = await _cancel_matched(phone_number, matched)
         if cancelled:
             session["pending_cancel_candidates"] = None
             reset_session(phone_number)
@@ -423,12 +423,12 @@ _PRICE_KEYWORDS = ["price", "cost", "charge", "how much", "rate"]
 _AVAIL_KEYWORDS = ["available", "slot", "free"]
 
 
-def _handle_query(text_lower, normalized, session, phone_number):
+async def _handle_query(text_lower, normalized, session, phone_number):
     """Route query sub-intents. Order: specific → general → fallback."""
 
     # 1. Booking query (DB call) — broadest match first
     if _BOOKING_QUERY_PATTERNS.search(text_lower):
-        existing = get_user_appointments(phone_number)
+        existing = await asyncio.to_thread(get_user_appointments, phone_number)
         if existing:
             # Deduplicate by (service, date, time)
             seen = set()
@@ -447,7 +447,7 @@ def _handle_query(text_lower, normalized, session, phone_number):
 
     # 2. Gender
     if any(p.search(text_lower) for p in _GENDER_PATTERNS):
-        return get_gender_spoken()
+        return await get_gender_spoken()
 
     # 3. Location
     if any(w in text_lower for w in _LOCATION_KEYWORDS):
@@ -459,11 +459,11 @@ def _handle_query(text_lower, normalized, session, phone_number):
 
     # 5. Services
     if any(w in text_lower for w in _SERVICE_KEYWORDS):
-        return f"We offer {get_services_spoken()}. Would you like to book?"
+        return f"We offer {await get_services_spoken()}. Would you like to book?"
 
     # 6. Prices
     if any(w in text_lower for w in _PRICE_KEYWORDS):
-        return get_prices_spoken()
+        return await get_prices_spoken()
 
     # 7. Availability
     if any(w in text_lower for w in _AVAIL_KEYWORDS):
@@ -471,14 +471,14 @@ def _handle_query(text_lower, normalized, session, phone_number):
             return "Sure, which date are you looking at?"
         if not session.get("service"):
             return "Which service would you like me to check?"
-        slots = get_available_slots(normalized["date"], session["service"])
+        slots = await asyncio.to_thread(get_available_slots, normalized["date"], session["service"])
         if not slots:
             return f"Nothing open on {format_date_spoken(normalized['date'])}. Want to try another day?"
         return f"On {format_date_spoken(normalized['date'])}: {format_slots(slots)}"
 
     # 8. If LLM classified as query but no keyword matched →
     #    it's likely a booking query (e.g. "what did I book")
-    existing = get_user_appointments(phone_number)
+    existing = await asyncio.to_thread(get_user_appointments, phone_number)
     if existing:
         seen = set()
         unique = []
@@ -507,15 +507,15 @@ async def _run_booking_flow(session, normalized, phone_number, ai_data, intent, 
 
     # ── Validate service exists in DB ──
     if session.get("service"):
-        svc = get_service_by_name(session["service"])
+        svc = await asyncio.to_thread(get_service_by_name, session["service"])
         if not svc:
             session["service"] = None
-            return f"Hmm, we don't offer that. We have {get_services_spoken()}. Which one?"
+            return f"Hmm, we don't offer that. We have {await get_services_spoken()}. Which one?"
 
     # ── Collect missing fields one at a time ──
     if not session.get("service"):
         session["waiting_for"] = "service"
-        return f"Which service? We have {get_services_spoken()}."
+        return f"Which service? We have {await get_services_spoken()}."
 
     if not session.get("date"):
         session["waiting_for"] = "date"
@@ -539,8 +539,8 @@ async def _run_booking_flow(session, normalized, phone_number, ai_data, intent, 
             return error
 
     # ── Check slot availability ──
-    if not is_slot_available(normalized["date"], normalized["time"], session["service"]):
-        slots = get_available_slots(normalized["date"], session["service"])
+    if not await asyncio.to_thread(is_slot_available, normalized["date"], normalized["time"], session["service"]):
+        slots = await asyncio.to_thread(get_available_slots, normalized["date"], session["service"])
         if not slots:
             session["date"] = None
             return f"Sorry, {format_date_spoken(normalized['date'])} is fully booked. Want to try another day?"
@@ -588,7 +588,7 @@ async def _run_booking_flow(session, normalized, phone_number, ai_data, intent, 
         session["modifying_appointment"] = None
 
     try:
-        appointment = create_appointment({
+        appointment = await asyncio.to_thread(create_appointment, {
             **normalized,
             "name": session.get("name"),
             "phone_number": phone_number
@@ -609,7 +609,7 @@ async def _run_booking_flow(session, normalized, phone_number, ai_data, intent, 
 
     # ── Compound intent: check if user also asked for another service ──
     # "yes go ahead and also book a facial at the same time"
-    valid_services = _get_valid_service_names()
+    valid_services = await _get_valid_service_names()
     additional_svc = _extract_additional_service_from_text(
         user_text.lower(), valid_services - {booked_svc.lower()}
     ) if user_text else None
@@ -838,7 +838,7 @@ async def handle_conversation(user_text: str, phone_number: str):
             greeting = pick("Hi there! ", "Hey! ", "Hello! ")
 
         if has_query_words:
-            query_response = _handle_query(text_lower, normalized, session, phone_number)
+            query_response = await _handle_query(text_lower, normalized, session, phone_number)
             return greeting + query_response
 
         if has_booking_words and session.get("service"):
@@ -847,7 +847,7 @@ async def handle_conversation(user_text: str, phone_number: str):
 
         if has_booking_words:
             session["waiting_for"] = "service"
-            return greeting + f"What service would you like? We have {get_services_spoken()}."
+            return greeting + f"What service would you like? We have {await get_services_spoken()}."
 
         if customer_name:
             return pick(
@@ -879,11 +879,11 @@ async def handle_conversation(user_text: str, phone_number: str):
 
     # ── QUERY (isolated — DB accessed only here) ──
     if intent == "query":
-        return _handle_query(text_lower, normalized, session, phone_number)
+        return await _handle_query(text_lower, normalized, session, phone_number)
 
     # ── CANCEL ALL ──
     if intent == "cancel_all":
-        cancelled = cancel_all_appointments(phone_number)
+        cancelled = await asyncio.to_thread(cancel_all_appointments, phone_number)
         reset_session(phone_number)
         if not cancelled:
             return "You don't have any active bookings to cancel."
@@ -905,7 +905,7 @@ async def handle_conversation(user_text: str, phone_number: str):
             return await _run_booking_flow(session, normalized, phone_number, ai_data, intent, user_text)
 
         # Look up what to modify from DB
-        existing = get_user_appointments(phone_number)
+        existing = await asyncio.to_thread(get_user_appointments, phone_number)
         if not existing:
             return "You don't have a booking to modify. Want me to set one up?"
 

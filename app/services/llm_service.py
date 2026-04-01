@@ -1,12 +1,12 @@
 import os
 import asyncio
 from dotenv import load_dotenv
-from groq import Groq
+from groq import AsyncGroq
 from app.models.ai_response import AIResponse
 
 load_dotenv()
 
-client = Groq(api_key=os.getenv("GROQ_API_KEY"))
+async_client = AsyncGroq(api_key=os.getenv("GROQ_API_KEY"))
 
 
 # ─────────────────────────────────────────────────────────
@@ -226,7 +226,7 @@ def get_text(response):
 # ─────────────────────────────────────────────────────────
 # LLM CALL (Groq — extraction with context)
 # ─────────────────────────────────────────────────────────
-def call_llm_extract(user_text: str, history_text: str = "", session_context: str = ""):
+async def call_llm_extract(user_text: str, history_text: str = "", session_context: str = ""):
 
     user_message = ""
     if history_text:
@@ -235,7 +235,7 @@ def call_llm_extract(user_text: str, history_text: str = "", session_context: st
         user_message += f"Current booking state: {session_context}\n\n"
     user_message += f"Now extract from this new message: {user_text}"
 
-    response = client.chat.completions.create(
+    response = await async_client.chat.completions.create(
         model="llama-3.1-8b-instant",
         messages=[
             {"role": "system", "content": EXTRACTION_PROMPT},
@@ -322,9 +322,7 @@ async def generate_ai_response(user_text, session):
 
         session_context = ", ".join(state_parts) if state_parts else ""
 
-        extraction_text = await asyncio.to_thread(
-            call_llm_extract, user_text, history_text, session_context
-        )
+        extraction_text = await call_llm_extract(user_text, history_text, session_context)
 
         print("🔍 EXTRACTION RAW:", extraction_text)
 
