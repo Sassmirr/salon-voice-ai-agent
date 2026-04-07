@@ -1,6 +1,7 @@
 import os
 import uvicorn
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from app.config.database import engine, Base
 from app.routes.call_routes import router as call_router
@@ -9,10 +10,19 @@ from app.routes.sms_routes import router as sms_router
 from app.models.service import Service
 from app.models.appointment import Appointment
 from app.models.customer import Customer
+from app.models.call_log import CallLog
 
 app = FastAPI(
     title="Salon Voice Agent",
     version="1.0"
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 # ✅ Static files
@@ -22,11 +32,31 @@ app.mount("/static", StaticFiles(directory="static"), name="static")
 @app.on_event("startup")
 def on_startup():
     Base.metadata.create_all(bind=engine)
+    from sqlalchemy import text
+    # Migration: add customer_id column
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE appointments ADD COLUMN customer_id VARCHAR"))
+    except Exception:
+        pass
+    # Migration: unique index on (phone_number, date, time) for booked appointments
+    try:
+        with engine.begin() as conn:
+            conn.execute(text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_phone_date_time_booked "
+                "ON appointments (phone_number, date, time) "
+                "WHERE status = 'booked'"
+            ))
+            print("✅ Unique booking index ensured")
+    except Exception as e:
+        print(f"⚠️ Unique index migration skipped: {e}")
 
 # ✅ Routes
 app.include_router(call_router)
 app.include_router(stream_router)
 app.include_router(sms_router)
+from app.routes.dashboard_routes import router as dashboard_router
+app.include_router(dashboard_router)
 
 # ✅ Health check
 @app.get("/")

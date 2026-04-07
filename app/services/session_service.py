@@ -50,6 +50,7 @@ def _empty_session(session_id: str):
         "db_customer_name": None,
         # ── Conversation history ──
         "history": [],
+        "last_intent": None,
     }
 
 

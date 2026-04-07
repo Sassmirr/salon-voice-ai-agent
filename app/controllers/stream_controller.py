@@ -2,7 +2,9 @@ import json
 import base64
 import os
 import asyncio
+import time
 import websockets
+from difflib import SequenceMatcher
 
 from dotenv import load_dotenv
 from fastapi import WebSocket, WebSocketDisconnect
@@ -17,20 +19,54 @@ DEEPGRAM_API_KEY = os.getenv("DEEPGRAM_API_KEY")
 
 DEEPGRAM_URL = (
     "wss://api.deepgram.com/v1/listen"
-    "?encoding=mulaw"
+    "?model=nova-2"
+    "&encoding=mulaw"
     "&sample_rate=8000"
-    "&model=nova-2"
-    "&utterance_end_ms=1500"
     "&interim_results=true"
-    "&endpointing=400"
+    "&utterance_end_ms=1000"
     "&vad_events=true"
+    "&no_delay=true"
 )
 
-# ── Latency: Deepgram endpointing=400ms detects end-of-speech,
-#    then we add a 250ms debounce to catch rapid follow-ups.
-#    Total: ~650ms from user stop → processing starts.
-#    UtteranceEnd (1.5s) is kept as safety net only.
-SPEECH_FINAL_DEBOUNCE = 0.25  # 250ms — short enough for responsive turns
+# ─────────────────────────────────────────────────────────
+# DYNAMIC DEBOUNCE SETTINGS
+#
+# Short inputs (1-2 words like "today", "2pm") get a longer
+# window to catch follow-up speech. Normal sentences get a
+# shorter window for responsiveness.
+# ─────────────────────────────────────────────────────────
+DEBOUNCE_SHORT_INPUT = 0.9   # 0.9s for ≤2 words
+DEBOUNCE_NORMAL_INPUT = 0.5  # 0.5s for ≥3 words
+
+# ── Barge-in thresholds ──
+MIN_BARGE_IN_WORDS = 3       # Must be ≥3 real words
+MIN_BARGE_IN_TTS_MS = 300    # Agent must have been speaking ≥300ms
+
+# ── Confidence threshold ──
+MIN_CONFIDENCE = 0.7         # Ignore transcripts below this
+
+# ── Similarity threshold for dedup ──
+DEDUP_SIMILARITY = 0.92      # SequenceMatcher ratio
+
+
+def _text_similarity(a: str, b: str) -> float:
+    """Quick similarity ratio between two strings."""
+    if not a or not b:
+        return 0.0
+    return SequenceMatcher(None, a.lower(), b.lower()).ratio()
+
+
+def _word_count(text: str) -> int:
+    """Count real words (len > 1 char to skip 'a', noise)."""
+    return len([w for w in text.split() if len(w) > 1])
+
+
+def _get_debounce_for(text: str) -> float:
+    """Dynamic debounce: longer for short inputs, shorter for sentences."""
+    wc = _word_count(text)
+    if wc <= 2:
+        return DEBOUNCE_SHORT_INPUT
+    return DEBOUNCE_NORMAL_INPUT
 
 
 async def audio_stream(websocket: WebSocket):
@@ -43,15 +79,18 @@ async def audio_stream(websocket: WebSocket):
 
     session_id = None
     phone_number = None
+    call_start_time = time.time()
+    call_status = "Success"
 
     # ── Barge-in state ──
     is_speaking = False
+    tts_start_time = 0.0      # monotonic timestamp when TTS started
     barge_in_event = asyncio.Event()
 
-    # ── Dedup: avoid processing the same text twice ──
+    # ── Dedup: avoid processing the same/similar text twice ──
     last_processed_text = ""
 
-    # ── Connection state flag (set to False on stop/disconnect) ──
+    # ── Connection state flag ──
     ws_alive = True
 
     async def safe_ws_send(payload_dict: dict):
@@ -66,9 +105,12 @@ async def audio_stream(websocket: WebSocket):
             await websocket.send_text(json.dumps(payload_dict))
             return True
         except Exception as e:
-            print(f"⚠️ WebSocket send failed (connection closed): {e}")
+            print(f"⚠️ WebSocket send failed: {e}")
             ws_alive = False
             return False
+    
+    if not DEEPGRAM_API_KEY or len(DEEPGRAM_API_KEY) < 30:
+        print(f"⚠️ WARNING: DEEPGRAM_API_KEY looks invalid or too short ({len(DEEPGRAM_API_KEY) if DEEPGRAM_API_KEY else 0} chars)")
 
     try:
         async with websockets.connect(
@@ -90,11 +132,12 @@ async def audio_stream(websocket: WebSocket):
 
             async def stream_audio(ai_text: str):
                 """Stream TTS audio to Twilio. Checks for barge-in at every chunk."""
-                nonlocal is_speaking
+                nonlocal is_speaking, tts_start_time
                 if not session_id or not ws_alive:
                     return
 
                 is_speaking = True
+                tts_start_time = time.monotonic()
                 barge_in_event.clear()
                 buffer = b""
 
@@ -107,7 +150,7 @@ async def audio_stream(websocket: WebSocket):
 
                         buffer += chunk
 
-                        while len(buffer) >= 160:
+                        while len(buffer) >= 320:
                             if not ws_alive:
                                 is_speaking = False
                                 return
@@ -115,8 +158,8 @@ async def audio_stream(websocket: WebSocket):
                                 await send_clear_audio()
                                 return
 
-                            frame = buffer[:160]
-                            buffer = buffer[160:]
+                            frame = buffer[:320]
+                            buffer = buffer[320:]
                             payload = base64.b64encode(frame).decode("utf-8")
 
                             sent = await safe_ws_send({
@@ -127,11 +170,11 @@ async def audio_stream(websocket: WebSocket):
                             if not sent:
                                 is_speaking = False
                                 return
-                            await asyncio.sleep(0.018)
+                            await asyncio.sleep(0.02)
 
                     # Flush remaining bytes
                     if buffer and ws_alive and not barge_in_event.is_set():
-                        frame = buffer.ljust(160, b"\x00")
+                        frame = buffer.ljust(320, b"\x00")
                         payload = base64.b64encode(frame).decode("utf-8")
                         await safe_ws_send({
                             "event": "media",
@@ -145,7 +188,7 @@ async def audio_stream(websocket: WebSocket):
                     is_speaking = False
 
             async def process_buffered_speech():
-                """Process the accumulated transcript buffer. Dedup-safe."""
+                """Process the accumulated transcript buffer. Similarity-dedup safe."""
                 nonlocal transcript_buffer, last_processed_text
 
                 async with processing_lock:
@@ -153,9 +196,10 @@ async def audio_stream(websocket: WebSocket):
                     if not final_text:
                         return
 
-                    # ── Dedup: skip if we already processed this exact text ──
-                    if final_text == last_processed_text:
-                        print(f"⏭️ Dedup: skipping already-processed text")
+                    # ── Similarity dedup ──
+                    similarity = _text_similarity(final_text, last_processed_text)
+                    if similarity > DEDUP_SIMILARITY:
+                        print(f"⏭️ Dedup: skipping (similarity={similarity:.2f})")
                         transcript_buffer = ""
                         return
 
@@ -178,9 +222,10 @@ async def audio_stream(websocket: WebSocket):
                         await stream_audio(ai_response)
 
             async def schedule_processing():
-                """Short debounce then process. Catches rapid-fire speech_finals."""
+                """Dynamic debounce then process."""
                 try:
-                    await asyncio.sleep(SPEECH_FINAL_DEBOUNCE)
+                    debounce = _get_debounce_for(transcript_buffer)
+                    await asyncio.sleep(debounce)
                     await process_buffered_speech()
                 except asyncio.CancelledError:
                     pass  # New speech arrived, timer reset
@@ -205,27 +250,39 @@ async def audio_stream(websocket: WebSocket):
                         if "channel" not in data or not isinstance(data["channel"], dict):
                             continue
 
-                        transcript = data["channel"]["alternatives"][0]["transcript"]
+                        alt = data["channel"]["alternatives"][0]
+                        transcript = alt["transcript"]
+                        confidence = alt.get("confidence", 1.0)
                         is_final = data.get("is_final", False)
                         speech_final = data.get("speech_final", False)
 
                         if not transcript.strip():
                             continue
 
-                        # ── Barge-in: user spoke while TTS playing ──
-                        if is_speaking and transcript.strip():
-                            print("🛑 Barge-in detected! Stopping AI speech")
-                            barge_in_event.set()
-                            await send_clear_audio()
+                        # ── Confidence filter: skip low-quality transcripts ──
+                        if is_final and confidence < MIN_CONFIDENCE:
+                            print(f"🔇 Low confidence ({confidence:.2f}), ignoring: {transcript}")
+                            continue
+
+                        # ── Confident barge-in ──
+                        if is_speaking and speech_final:
+                            word_count = _word_count(transcript)
+                            tts_elapsed_ms = (time.monotonic() - tts_start_time) * 1000
+
+                            if word_count >= MIN_BARGE_IN_WORDS and tts_elapsed_ms >= MIN_BARGE_IN_TTS_MS:
+                                print(f"🛑 Barge-in: {word_count} words, TTS={tts_elapsed_ms:.0f}ms")
+                                barge_in_event.set()
+                                await send_clear_audio()
 
                         print(f"📝 Transcript ({'FINAL' if is_final else 'interim'}"
-                              f"{' [SPEECH_FINAL]' if speech_final else ''}): {transcript}")
+                              f"{' [SPEECH_FINAL]' if speech_final else ''}"
+                              f" conf={confidence:.2f}): {transcript}")
 
                         # Only accumulate FINAL transcripts
                         if is_final:
                             transcript_buffer += " " + transcript
 
-                            # ── speech_final → short debounce then process ──
+                            # ── speech_final → dynamic debounce then process ──
                             if speech_final:
                                 if pending_task and not pending_task.done():
                                     pending_task.cancel()
@@ -263,7 +320,6 @@ async def audio_stream(websocket: WebSocket):
                             customer = await asyncio.to_thread(get_or_create_customer, phone_number)
                             print(f"👤 Customer: {customer}")
 
-                            # Pre-populate session with known customer name (only if valid)
                             if customer and customer.name and is_valid_name(customer.name):
                                 session = get_session(phone_number)
                                 session["name"] = customer.name
@@ -286,6 +342,26 @@ async def audio_stream(websocket: WebSocket):
 
     except Exception as e:
         print("❌ Stream error:", e)
+        call_status = "Failed"
     finally:
         ws_alive = False
         print("🔌 Closing audio stream")
+        if phone_number:
+            try:
+                from app.services.session_service import get_session
+                from app.config.database import SessionLocal
+                from app.services.call_service import save_call_log
+
+                duration = int(time.time() - call_start_time)
+                sess = get_session(phone_number)
+                history = sess.get("history", [])
+                transcript_text = "\n".join([f"{h['role']}: {h['text']}" for h in history])
+                intent = sess.get("last_intent") or "Unknown"
+
+                db = SessionLocal()
+                try:
+                    save_call_log(db, phone_number, duration, intent, call_status, transcript_text)
+                finally:
+                    db.close()
+            except Exception as ex:
+                print(f"⚠️ Failed to save call log: {ex}")

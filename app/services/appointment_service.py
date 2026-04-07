@@ -1,15 +1,53 @@
 from app.config.database import SessionLocal
 from app.models.appointment import Appointment
+from app.utils.datetime_utils import now_ist, today_ist
 from sqlalchemy import and_
 from datetime import date, time, datetime
 
 
-def create_appointment(data: dict): 
+# ─────────────────────────────────────────────────────────
+# CUSTOM EXCEPTIONS (catch by type, not by string)
+# ─────────────────────────────────────────────────────────
+class DuplicateBookingError(ValueError):
+    """Raised when a customer already has a booking at the same date+time."""
+    pass
+
+
+class SlotFullError(ValueError):
+    """Raised when the slot has reached its service capacity."""
+    pass
+
+
+# ─────────────────────────────────────────────────────────
+# CREATE APPOINTMENT (with atomic duplicate guard)
+# ─────────────────────────────────────────────────────────
+def create_appointment(data: dict):
     db = SessionLocal()
     try:
-        # 🔥 SAFETY CHECK
-        if not is_slot_available(data["date"], data["time"], data["service"]):
-            raise Exception("That slot is fully booked. Want to try a different time?")
+        phone = data.get("phone_number")
+        appt_date = data.get("date")
+        appt_time = data.get("time")
+        service = data.get("service")
+
+        # ── DUPLICATE CHECK: same person, same time slot ──
+        existing = db.query(Appointment).filter(
+            Appointment.phone_number == phone,
+            Appointment.date == appt_date,
+            Appointment.time == appt_time,
+            Appointment.status == "booked"
+        ).first()
+
+        if existing:
+            raise DuplicateBookingError(
+                f"You already have a {existing.service} booked at that time. "
+                f"Would you like a different time?"
+            )
+
+        # ── CAPACITY CHECK: slot-level per service ──
+        if not is_slot_available(appt_date, appt_time, service):
+            raise SlotFullError(
+                "That slot is fully booked. Want to try a different time?"
+            )
 
         appointment = Appointment(**data)
         db.add(appointment)
@@ -28,6 +66,9 @@ def create_appointment(data: dict):
         db.close()
 
 
+# ─────────────────────────────────────────────────────────
+# USER APPOINTMENTS (IST-aware, deduped)
+# ─────────────────────────────────────────────────────────
 def get_user_appointments(phone_number: str):
     """Get active (booked) appointments that haven't passed yet. Deduped by (service, date, time)."""
     db = SessionLocal()
@@ -37,12 +78,11 @@ def get_user_appointments(phone_number: str):
             Appointment.status == "booked"
         ).order_by(Appointment.date, Appointment.time).all()
 
-        now = datetime.now()
+        now = now_ist().replace(tzinfo=None)  # naive for comparison
         active = []
-        seen = set()  # Dedup key: (service, date, time)
+        seen = set()
 
         for a in appointments:
-            # Filter out past appointments — auto-mark them as completed
             appt_datetime = datetime.combine(a.date, a.time)
             if appt_datetime < now:
                 a.status = "completed"
@@ -68,6 +108,9 @@ def get_user_appointments(phone_number: str):
         db.close()
 
 
+# ─────────────────────────────────────────────────────────
+# SLOT AVAILABILITY
+# ─────────────────────────────────────────────────────────
 from app.services.service_service import get_service_by_name
 
 
@@ -93,11 +136,11 @@ def is_slot_available(check_date, check_time, service_name):
     finally:
         db.close()
 
+
 def get_available_slots(check_date, service_name):
     db = SessionLocal()
     try:
         from app.utils.slot_utils import generate_daily_slots
-        from app.services.service_service import get_service_by_name
 
         service = get_service_by_name(service_name)
 
@@ -105,14 +148,13 @@ def get_available_slots(check_date, service_name):
             return []
 
         capacity = service.capacity_per_slot
-        now = datetime.now()
-        today = date.today()
+        now = now_ist().replace(tzinfo=None)
+        today = today_ist()
 
         all_slots = generate_daily_slots()
         available = []
 
         for slot in all_slots:
-            # Skip past slots if checking today
             if check_date == today:
                 slot_dt = datetime.combine(today, slot)
                 if slot_dt <= now:
@@ -133,6 +175,10 @@ def get_available_slots(check_date, service_name):
     finally:
         db.close()
 
+
+# ─────────────────────────────────────────────────────────
+# CANCELLATION
+# ─────────────────────────────────────────────────────────
 def cancel_specific_appointment(phone_number: str, service=None, date=None, time=None):
     db = SessionLocal()
     try:
@@ -143,10 +189,8 @@ def cancel_specific_appointment(phone_number: str, service=None, date=None, time
 
         if service:
             query = query.filter(Appointment.service == service)
-
         if date:
             query = query.filter(Appointment.date == date)
-
         if time:
             query = query.filter(Appointment.time == time)
 
@@ -159,7 +203,6 @@ def cancel_specific_appointment(phone_number: str, service=None, date=None, time
             raise Exception("Multiple bookings found. Please specify which one.")
 
         appointment = appointments[0]
-
         appointment.status = "cancelled"
         db.commit()
 

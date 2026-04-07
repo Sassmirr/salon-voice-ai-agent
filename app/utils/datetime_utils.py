@@ -1,38 +1,56 @@
 import re
 import dateparser
-from datetime import datetime, date, timedelta
+import pytz
+from datetime import datetime, date, timedelta, time
 
 
+# ─────────────────────────────────────────────────────────
+# IST TIMEZONE — all date/time operations use this
+# ─────────────────────────────────────────────────────────
+IST = pytz.timezone("Asia/Kolkata")
+
+
+def now_ist() -> datetime:
+    """Return the current datetime in IST."""
+    return datetime.now(IST)
+
+
+def today_ist() -> date:
+    """Return today's date in IST."""
+    return now_ist().date()
+
+
+# ─────────────────────────────────────────────────────────
+# DATE NORMALIZATION
+# ─────────────────────────────────────────────────────────
 def normalize_date(date_str: str):
     """
-    Converts natural language date → datetime.date
-    WITH validation for impossible dates (e.g. Feb 30)
+    Converts natural language date → datetime.date (IST-aware)
 
     Examples:
-    - "tomorrow" → date(2026, 3, 31)
+    - "tomorrow" → date(2026, 4, 7)
     - "21 march" → date(2026, 3, 21)
     - "february 30" → None (invalid)
     """
-
     if not date_str:
         return None
 
     date_str = date_str.strip().lower()
 
-    # ─── Catch impossible dates BEFORE dateparser silently rounds them ───
-    # Extract day number from strings like "february 30", "feb 30 2026"
-    impossible = _detect_impossible_date(date_str)
-    if impossible:
+    # ── Catch impossible dates BEFORE dateparser silently rounds them ──
+    if _detect_impossible_date(date_str):
         print(f"⚠️ Impossible date rejected: {date_str}")
         return None
 
-    # Use 'current_period' instead of 'future' to prevent
-    # "March 31st" on March 31st from jumping to next year
+    # Use IST-aware base time for relative date resolution
+    ist_now = now_ist()
+    base_time = ist_now.replace(tzinfo=None)  # dateparser needs naive datetime
+
     parsed = dateparser.parse(
         date_str,
         settings={
             'PREFER_DATES_FROM': 'current_period',
-            'RELATIVE_BASE': datetime.now(),
+            'RELATIVE_BASE': base_time,
         }
     )
 
@@ -40,16 +58,15 @@ def normalize_date(date_str: str):
         return None
 
     result = parsed.date()
-    today = date.today()
+    today = today_ist()
 
-    # Guard: if the parsed date is in the past (before today),
-    # try again with 'future' preference for relative dates
+    # Guard: if the parsed date is in the past, try 'future' preference
     if result < today:
         parsed_future = dateparser.parse(
             date_str,
             settings={
                 'PREFER_DATES_FROM': 'future',
-                'RELATIVE_BASE': datetime.now(),
+                'RELATIVE_BASE': base_time,
             }
         )
         if parsed_future:
@@ -63,10 +80,9 @@ def _detect_impossible_date(date_str: str) -> bool:
     Detect dates that can't exist, like Feb 30, Apr 31, etc.
     dateparser silently rounds these, so we catch them manually.
     """
-    # Map month names/abbreviations to max days
     month_max_days = {
         'january': 31, 'jan': 31,
-        'february': 29, 'feb': 29,  # max 29 (leap year check done separately)
+        'february': 29, 'feb': 29,
         'march': 31, 'mar': 31,
         'april': 30, 'apr': 30,
         'may': 31,
@@ -79,38 +95,36 @@ def _detect_impossible_date(date_str: str) -> bool:
         'december': 31, 'dec': 31,
     }
 
-    # Try to find "month day" pattern
     for month_name, max_days in month_max_days.items():
         if month_name in date_str:
-            # Find the day number after the month name
+            # "month day" pattern
             pattern = rf'{month_name}\s+(\d{{1,2}})'
             match = re.search(pattern, date_str)
             if match:
                 day = int(match.group(1))
                 if day > max_days or day < 1:
                     return True
-                # Extra check: Feb 29 only in leap years
                 if month_name in ('february', 'feb') and day == 29:
-                    # Extract year if present
                     year_match = re.search(r'(\d{4})', date_str)
-                    year = int(year_match.group(1)) if year_match else datetime.now().year
+                    year = int(year_match.group(1)) if year_match else now_ist().year
                     import calendar
                     if not calendar.isleap(year):
                         return True
 
-    # Also check "day month" pattern (e.g., "30 february")
-    for month_name, max_days in month_max_days.items():
-        if month_name in date_str:
-            pattern = rf'(\d{{1,2}})\s+{month_name}'
-            match = re.search(pattern, date_str)
-            if match:
-                day = int(match.group(1))
+            # "day month" pattern
+            pattern2 = rf'(\d{{1,2}})\s+{month_name}'
+            match2 = re.search(pattern2, date_str)
+            if match2:
+                day = int(match2.group(1))
                 if day > max_days or day < 1:
                     return True
 
     return False
 
 
+# ─────────────────────────────────────────────────────────
+# TIME NORMALIZATION
+# ─────────────────────────────────────────────────────────
 def normalize_time(time_str: str):
     """
     Converts time → datetime.time (24-hour)
@@ -119,7 +133,6 @@ def normalize_time(time_str: str):
     - "5pm" → time(17, 0)
     - "10:30 am" → time(10, 30)
     """
-
     if not time_str:
         return None
 
@@ -133,11 +146,13 @@ def normalize_time(time_str: str):
     return parsed.time().replace(second=0, microsecond=0)
 
 
+# ─────────────────────────────────────────────────────────
+# VALUE CLEANING
+# ─────────────────────────────────────────────────────────
 def clean_value(value):
     """
     Fixes LLM garbage values like "None", "null", "<none>", ""
     """
-
     if not value:
         return None
 
@@ -149,14 +164,16 @@ def clean_value(value):
     return value
 
 
+# ─────────────────────────────────────────────────────────
+# SESSION NORMALIZATION
+# ─────────────────────────────────────────────────────────
 def normalize_datetime(session: dict):
     """
-    Applies all normalization to session
+    Applies all normalization to session.
 
     Returns:
         dict with cleaned + normalized values (DATE + TIME objects)
     """
-
     return {
         "name": clean_value(session.get("name")),
         "service": clean_value(session.get("service")),

@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, time, date
+from app.utils.datetime_utils import now_ist, today_ist
 
 # ✅ SALON BUSINESS HOURS
 OPENING_TIME = time(10, 0)   # 10:00 AM
@@ -39,12 +40,12 @@ def format_date_spoken(d):
 
 def _get_max_booking_date():
     """Returns the latest date a customer can book (today + MAX_ADVANCE_DAYS - 1)."""
-    return date.today() + timedelta(days=MAX_ADVANCE_DAYS - 1)
+    return today_ist() + timedelta(days=MAX_ADVANCE_DAYS - 1)
 
 
 def _format_booking_window():
     """Format the allowed booking window for speech."""
-    today = date.today()
+    today = today_ist()
     max_date = _get_max_booking_date()
     return f"today ({format_date_spoken(today)}) through {format_date_spoken(max_date)}"
 
@@ -71,15 +72,15 @@ def is_within_business_hours(check_time):
 
 def is_valid_datetime(check_date, check_time):
     """
-    Production-ready validation:
+    Production-ready validation (IST-aware):
     ✔ Date is real (not None / impossible)
     ✔ Date is not in the past
     ✔ Date is within 3-day booking window
     ✔ Time is within business hours (10 AM - 9 PM)
     ✔ Same-day bookings need at least 1 hour notice
     """
-    now = datetime.now()
-    today = now.date()
+    now = now_ist().replace(tzinfo=None)  # naive for comparison with naive date/time
+    today = today_ist()
 
     # ── Date validation ──
     if not check_date:
