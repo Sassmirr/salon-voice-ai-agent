@@ -131,59 +131,68 @@ async def audio_stream(websocket: WebSocket):
                 is_speaking = False
 
             async def stream_audio(ai_text: str):
-                """Stream TTS audio to Twilio. Checks for barge-in at every chunk."""
+                """
+                Stream TTS audio to Twilio. Splits text into sentences 
+                for ultra-low latency start.
+                """
                 nonlocal is_speaking, tts_start_time
                 if not session_id or not ws_alive:
                     return
 
+                import re
+                # Split by sentence-ending punctuation (recursive chunking for latency)
+                sentences = [s.strip() for s in re.split(r'(?<=[.!?])\s+', ai_text) if s.strip()]
+                if not sentences:
+                    sentences = [ai_text]
+
                 is_speaking = True
-                tts_start_time = time.monotonic()
+                total_tts_start = time.monotonic()
                 barge_in_event.clear()
-                buffer = b""
+                
+                print(f"🚀 TTS [Orchestration] starting for {len(sentences)} sentences")
 
                 try:
-                    async for chunk in stream_speech(ai_text):
+                    for sentence in sentences:
                         if barge_in_event.is_set() or not ws_alive:
-                            print("🛑 Barge-in: stopping TTS mid-stream")
-                            await send_clear_audio()
-                            return
-
-                        buffer += chunk
-
-                        while len(buffer) >= 320:
-                            if not ws_alive:
-                                is_speaking = False
-                                return
-                            if barge_in_event.is_set():
+                            break
+                            
+                        # start_time of this specific sentence
+                        sent_start = time.monotonic()
+                        first_chunk_of_sentence = True
+                        
+                        async for chunk in stream_speech(sentence):
+                            if barge_in_event.is_set() or not ws_alive:
+                                print("🛑 Barge-in: stopping TTS mid-stream")
                                 await send_clear_audio()
                                 return
 
-                            frame = buffer[:320]
-                            buffer = buffer[320:]
-                            payload = base64.b64encode(frame).decode("utf-8")
+                            if first_chunk_of_sentence:
+                                # This is where we measure the <300ms goal
+                                sent_latency = (time.monotonic() - sent_start) * 1000
+                                print(f"⏱️ TTS [First Audio heard] for sentence in {sent_latency:.0f}ms")
+                                first_chunk_of_sentence = False
 
+                            # Convert to base64 and send
+                            # Twilio expects 160 or 320 byte chunks of mu-law
+                            # We yield chunks from stream_speech
+                            payload = base64.b64encode(chunk).decode("utf-8")
                             sent = await safe_ws_send({
                                 "event": "media",
                                 "streamSid": session_id,
                                 "media": {"payload": payload}
                             })
+                            
                             if not sent:
-                                is_speaking = False
                                 return
-                            await asyncio.sleep(0.02)
 
-                    # Flush remaining bytes
-                    if buffer and ws_alive and not barge_in_event.is_set():
-                        frame = buffer.ljust(320, b"\x00")
-                        payload = base64.b64encode(frame).decode("utf-8")
-                        await safe_ws_send({
-                            "event": "media",
-                            "streamSid": session_id,
-                            "media": {"payload": payload}
-                        })
+                            # Brief sleep to pace the stream if chunks are too large/fast
+                            # 320 bytes of mu-law = 40ms of audio
+                            await asyncio.sleep(0.01)
+
+                    print(f"✅ TTS [Orchestration Complete] Total Time: {(time.monotonic() - total_tts_start)*1000:.0f}ms")
 
                 except Exception as e:
-                    print("❌ TTS Streaming Error:", e)
+                    print("❌ TTS Orchestration Error:", e)
                 finally:
                     is_speaking = False
 
