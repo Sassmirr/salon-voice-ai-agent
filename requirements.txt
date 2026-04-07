@@ -12,7 +12,7 @@ httpx
 websockets
 groq
 google-generativeai
-python-dotenv
+firebase-admin
 sqlalchemy
 psycopg2-binary
 dateparser
