@@ -84,7 +84,7 @@ const Login = () => {
             {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : "Sign in"}
           </button>
 
-          <p className="text-center text-sm text-muted-foreground">
+          {/*<p className="text-center text-sm text-muted-foreground">
             Don't have an account?{" "}
             <Link
               to="/signup"
@@ -92,7 +92,7 @@ const Login = () => {
             >
               Sign up
             </Link>
-          </p>
+          </p>*/}
         </form>
       </div>
     </div>
