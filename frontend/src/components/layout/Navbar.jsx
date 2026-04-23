@@ -51,7 +51,7 @@ const Navbar = () => {
             <div className="absolute right-0 top-12 mt-2 w-48 rounded-md bg-card shadow-lg ring-1 ring-black ring-opacity-5 border z-50">
               <div className="py-1">
                 <button 
-                  onClick={() => { setIsDropdownOpen(false); toast.success("Navigating to Profile..."); }}
+                  onClick={() => { setIsDropdownOpen(false); navigate("/profile"); }}
                   className="flex w-full items-center px-4 py-2 text-sm text-foreground hover:bg-muted transition-colors"
                 >
                   <Settings className="mr-2 h-4 w-4" /> Profile

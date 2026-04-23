@@ -2,8 +2,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from sqlalchemy import func, extract
 from pydantic import BaseModel
-from datetime import datetime, date, time
-from typing import Optional, List
+from datetime import datetime, date, time, timedelta
+from typing import Optional, List, Union
 
 from app.config.database import SessionLocal
 from app.models.appointment import Appointment
@@ -12,8 +12,21 @@ from app.models.service import Service
 from app.models.customer import Customer
 from app.services.ai_service import ai_service
 from app.dependencies.auth import get_current_user
+from app.models.manager import Manager
+from app.utils.notification_manager import notification_manager
+from fastapi import WebSocket, WebSocketDisconnect
 
 router = APIRouter()
+
+# --- Pydantic Schemas ---
+class ProfileUpdate(BaseModel):
+    name: Optional[str] = None
+    phone: Optional[str] = None
+    email: Optional[str] = None
+    age: Optional[Union[int, str]] = None
+    address: Optional[str] = None
+    salon_address: Optional[str] = None
+    salon_name: Optional[str] = None
 
 def get_db():
     db = SessionLocal()
@@ -43,6 +56,43 @@ class ServiceCreate(BaseModel):
     price: int
     duration_minutes: Optional[int] = 45
     capacity_per_slot: Optional[int] = 1
+
+# --- Profile Endpoints ---
+@router.get("/profile")
+def get_profile(user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
+    uid = user.get("uid")
+    manager = db.query(Manager).filter(Manager.id == uid).first()
+    if not manager:
+        manager = Manager(id=uid, email=user.get("email"))
+        db.add(manager)
+        db.commit()
+        db.refresh(manager)
+    return manager
+
+@router.put("/profile")
+def update_profile(data: ProfileUpdate, user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
+    uid = user.get("uid")
+    manager = db.query(Manager).filter(Manager.id == uid).first()
+    if not manager:
+        manager = Manager(id=uid)
+        db.add(manager)
+    
+    update_data = data.dict(exclude_unset=True)
+    for key, value in update_data.items():
+        if key == "age":
+            if value == "" or value is None:
+                setattr(manager, key, None)
+            else:
+                try:
+                    setattr(manager, key, int(value))
+                except (ValueError, TypeError):
+                    setattr(manager, key, None)
+        else:
+            setattr(manager, key, value)
+    
+    db.commit()
+    db.refresh(manager)
+    return manager
 
 # --- Analytics Endpoints ---
 @router.get("/analytics")
@@ -80,7 +130,30 @@ def get_analytics(user: dict = Depends(get_current_user), db: Session = Depends(
         f"Cancellation rate is at {int((cancelled / totalBookings) * 100) if totalBookings else 0}%.",
         "Most bookings happen during the afternoon."
     ]
-    
+    today = datetime.now().date()
+    start_date = today - timedelta(days=29)
+
+    trend_results = db.query(
+        Appointment.date,
+        func.count(Appointment.id)
+    ).filter(
+        Appointment.date >= start_date,
+        Appointment.status != "cancelled"
+    ).group_by(
+        Appointment.date
+    ).all()
+
+    trend_map = {str(r[0]): r[1] for r in trend_results}
+
+    booking_trends = []
+    for i in range(30):
+        day = start_date + timedelta(days=i)
+        day_str = str(day)
+        booking_trends.append({
+            "name": day.strftime("%a %d %b"),
+            "bookings": trend_map.get(day_str, 0)
+        })
+        
     return {
         "totalBookings": totalBookings,
         "cancelled": cancelled,
@@ -89,8 +162,51 @@ def get_analytics(user: dict = Depends(get_current_user), db: Session = Depends(
         "successRate": successRate,
         "failedCalls": failedCalls,
         "servicePopularity": servicePopularity,
-        "insights": insights
+        "insights": insights,
+        "bookingTrends": booking_trends
     }
+
+@router.get("/analytics/booking-trends")
+def get_booking_trends(days: int = 30, user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
+    # Explicitly ensure the fields are 'name' and 'bookings'
+    print(f"DEBUG: Backend received days={days}")
+    today = datetime.now().date()
+    start_date = today - timedelta(days=days-1)
+    
+    results = db.query(
+        Appointment.date,
+        func.count(Appointment.id)
+    ).filter(
+        Appointment.date >= start_date,
+        Appointment.status != "cancelled"
+    ).group_by(
+        Appointment.date
+    ).all()
+
+    data_map = {str(r[0]): r[1] for r in results}
+
+    final_data = []
+    for i in range(days):
+        d = start_date + timedelta(days=i)
+        day_str = str(d)
+        final_data.append({
+            "name": d.strftime("%a %d %b"),
+            "bookings": data_map.get(day_str, 0)
+        })
+    return final_data
+
+@router.websocket("/ws/dashboard-updates")
+async def dashboard_updates_websocket(websocket: WebSocket):
+    await notification_manager.connect(websocket)
+    try:
+        while True:
+            # Keep connection alive, wait for client to close
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        notification_manager.disconnect(websocket)
+    except Exception as e:
+        print(f"WebSocket error: {e}")
+        notification_manager.disconnect(websocket)
 
 @router.get("/api/insights/ai-summary")
 def get_ai_summary(mode: str = "full", force: bool = False, user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
@@ -140,6 +256,34 @@ def get_ai_summary(mode: str = "full", force: bool = False, user: dict = Depends
     return {"insights": insights}
 
 # --- Appointments Endpoints ---
+from app.models.notification import Notification
+
+# --- Notifications Endpoints ---
+@router.get("/notifications")
+def get_notifications(limit: int = 20, user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
+    notifications = db.query(Notification).order_by(Notification.timestamp.desc()).limit(limit).all()
+    return [
+        {
+            "id": n.id,
+            "type": n.type,
+            "message": n.message,
+            "data": n.data,
+            "read": n.read,
+            "source": n.source,
+            "timestamp": n.timestamp.isoformat()
+        }
+        for n in notifications
+    ]
+
+@router.patch("/notifications/{notif_id}/read")
+def mark_notification_read(notif_id: str, user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
+    notif = db.query(Notification).filter(Notification.id == notif_id).first()
+    if notif:
+        notif.read = True
+        db.commit()
+    return {"message": "Success"}
+
+# --- Appointments Endpoints ---
 @router.get("/appointments")
 def get_appointments_list(user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
     appointments = db.query(Appointment).order_by(Appointment.date.desc(), Appointment.time.desc()).all()
@@ -157,7 +301,7 @@ def get_appointments_list(user: dict = Depends(get_current_user), db: Session = 
     ]
 
 @router.post("/appointments")
-def create_appointment_endpoint(data: AppointmentCreate, db: Session = Depends(get_db)):
+async def create_appointment_endpoint(data: AppointmentCreate, db: Session = Depends(get_db)):
     from app.services.appointment_service import create_appointment as service_create_appointment
     
     # Check for customer, create if not exists
@@ -170,60 +314,52 @@ def create_appointment_endpoint(data: AppointmentCreate, db: Session = Depends(g
         
     try:
         # Use central service for validation and creation
-        result = service_create_appointment({
+        result = await service_create_appointment({
             "name": data.name,
             "phone_number": data.phone,
             "service": data.service,
             "date": data.date,
             "time": data.time,
             "status": data.status,
-            "customer_id": customer.id
+            "customer_id": customer.id,
+            "source": "dashboard"
         })
         return {"message": "Success", "id": result["id"]}
     except ValueError as e:
-        # Handle custom validation errors (like duplicates)
-        return {"status": "failed", "message": str(e)}
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
-        # Handle other errors (like slot capacity)
-        return {"status": "failed", "message": str(e)}
+        raise HTTPException(status_code=500, detail=str(e))
 
 @router.put("/appointments/{app_id}")
-def update_appointment(app_id: str, data: AppointmentUpdate, db: Session = Depends(get_db)):
+async def update_appointment_endpoint(app_id: str, data: AppointmentUpdate):
+    from app.services.appointment_service import update_appointment as service_update_appointment
+    try:
+        result = await service_update_appointment(app_id, data.dict(exclude_unset=True), source="dashboard")
+        return result
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@router.patch("/appointments/{app_id}/cancel")
+async def cancel_appointment_endpoint(app_id: str, db: Session = Depends(get_db)):
+    from app.services.appointment_service import cancel_specific_appointment
     appt = db.query(Appointment).filter(Appointment.id == app_id).first()
     if not appt:
         raise HTTPException(status_code=404, detail="Not found")
     
-    if data.name is not None: appt.name = data.name
-    if data.service is not None: appt.service = data.service
-    if data.status is not None: appt.status = data.status
-    if data.date: 
-        try:
-            appt.date = datetime.strptime(data.date, "%Y-%m-%d").date()
-        except: pass
-    if data.time: 
-        try:
-            appt.time = datetime.strptime(data.time, "%H:%M").time()
-        except: pass
-        
-    db.commit()
-    return {"message": "Updated"}
-
-@router.patch("/appointments/{app_id}/cancel")
-def cancel_appointment(app_id: str, db: Session = Depends(get_db)):
-    appt = db.query(Appointment).filter(Appointment.id == app_id).first()
-    if not appt:
-        raise HTTPException(status_code=404, detail="Not found")
-    appt.status = "cancelled"
-    db.commit()
-    return {"message": "Cancelled"}
+    try:
+        await cancel_specific_appointment(appt.phone_number, service=appt.service, date=appt.date, time=appt.time, source="dashboard")
+        return {"message": "Cancelled"}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 @router.delete("/appointments/{app_id}")
-def delete_appointment(app_id: str, db: Session = Depends(get_db)):
-    appt = db.query(Appointment).filter(Appointment.id == app_id).first()
-    if appt:
-        db.delete(appt)
-        db.commit()
-    return {"message": "Deleted"}
+async def delete_appointment_endpoint(app_id: str):
+    from app.services.appointment_service import delete_appointment as service_delete_appointment
+    try:
+        result = await service_delete_appointment(app_id, source="dashboard")
+        return result
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 # --- Call Logs ---
 @router.get("/calls")

@@ -3,6 +3,8 @@ from app.models.appointment import Appointment
 from app.utils.datetime_utils import now_ist, today_ist
 from sqlalchemy import and_
 from datetime import date, time, datetime
+import asyncio
+from app.utils.notification_manager import notification_manager
 
 
 # ─────────────────────────────────────────────────────────
@@ -21,13 +23,14 @@ class SlotFullError(ValueError):
 # ─────────────────────────────────────────────────────────
 # CREATE APPOINTMENT (with atomic duplicate guard)
 # ─────────────────────────────────────────────────────────
-def create_appointment(data: dict):
+async def create_appointment(data: dict):
     db = SessionLocal()
     try:
         phone = data.get("phone_number")
         appt_date = data.get("date")
         appt_time = data.get("time")
         service = data.get("service")
+        source = data.get("source", "voice")
 
         # ── DUPLICATE CHECK: same person, same time slot ──
         existing = db.query(Appointment).filter(
@@ -49,10 +52,27 @@ def create_appointment(data: dict):
                 "That slot is fully booked. Want to try a different time?"
             )
 
-        appointment = Appointment(**data)
+        appointment = Appointment(
+            name=data.get("name"),
+            phone_number=phone,
+            service=service,
+            date=appt_date,
+            time=appt_time,
+            status=data.get("status", "booked"),
+            customer_id=data.get("customer_id")
+        )
         db.add(appointment)
         db.commit()
         db.refresh(appointment)
+
+        # TRIGGER NOTIFICATION
+        notification_payload = {
+            "customerName": appointment.name,
+            "service": appointment.service,
+            "time": appointment.time.strftime("%H:%M") if appointment.time else "",
+            "status": appointment.status
+        }
+        await notification_manager.broadcast_event("appointment_created", notification_payload, source=source)
 
         return {
             "id": appointment.id,
@@ -179,7 +199,7 @@ def get_available_slots(check_date, service_name):
 # ─────────────────────────────────────────────────────────
 # CANCELLATION
 # ─────────────────────────────────────────────────────────
-def cancel_specific_appointment(phone_number: str, service=None, date=None, time=None):
+async def cancel_specific_appointment(phone_number: str, service=None, date=None, time=None, source="voice"):
     db = SessionLocal()
     try:
         query = db.query(Appointment).filter(
@@ -206,6 +226,15 @@ def cancel_specific_appointment(phone_number: str, service=None, date=None, time
         appointment.status = "cancelled"
         db.commit()
 
+        # TRIGGER NOTIFICATION
+        notification_payload = {
+            "customerName": appointment.name,
+            "service": appointment.service,
+            "time": appointment.time.strftime("%H:%M") if appointment.time else "",
+            "status": "cancelled"
+        }
+        await notification_manager.broadcast_event("appointment_cancelled", notification_payload, source=source)
+
         return {
             "service": appointment.service,
             "date": appointment.date,
@@ -216,7 +245,7 @@ def cancel_specific_appointment(phone_number: str, service=None, date=None, time
         db.close()
 
 
-def cancel_all_appointments(phone_number: str):
+async def cancel_all_appointments(phone_number: str, source="voice"):
     """Cancel ALL active appointments for a customer. Returns list of cancelled appointments."""
     db = SessionLocal()
     try:
@@ -231,6 +260,16 @@ def cancel_all_appointments(phone_number: str):
         cancelled = []
         for a in appointments:
             a.status = "cancelled"
+            
+            # TRIGGER NOTIFICATION FOR EACH
+            notification_payload = {
+                "customerName": a.name,
+                "service": a.service,
+                "time": a.time.strftime("%H:%M") if a.time else "",
+                "status": "cancelled"
+            }
+            await notification_manager.broadcast_event("appointment_cancelled", notification_payload, source=source)
+            
             cancelled.append({
                 "service": a.service,
                 "date": a.date,
@@ -240,5 +279,66 @@ def cancel_all_appointments(phone_number: str):
         db.commit()
         return cancelled
 
+    finally:
+        db.close()
+
+async def update_appointment(appt_id: str, data: dict, source="voice"):
+    db = SessionLocal()
+    try:
+        appt = db.query(Appointment).filter(Appointment.id == appt_id).first()
+        if not appt:
+            raise Exception("Appointment not found")
+        
+        if "name" in data and data["name"] is not None: appt.name = data["name"]
+        if "service" in data and data["service"] is not None: appt.service = data["service"]
+        if "status" in data and data["status"] is not None: appt.status = data["status"]
+        if "date" in data and data["date"]: 
+            try:
+                appt.date = datetime.strptime(data["date"], "%Y-%m-%d").date()
+            except: pass
+        if "time" in data and data["time"]: 
+            try:
+                appt.time = datetime.strptime(data["time"], "%H:%M").time()
+            except: pass
+            
+        db.commit()
+        db.refresh(appt)
+
+        # TRIGGER NOTIFICATION
+        notification_payload = {
+            "customerName": appt.name,
+            "service": appt.service,
+            "time": appt.time.strftime("%H:%M") if appt.time else "",
+            "status": appt.status
+        }
+        await notification_manager.broadcast_event("appointment_updated", notification_payload, source=source)
+
+        return {"message": "Updated"}
+    finally:
+        db.close()
+
+
+async def delete_appointment(appt_id: str, source="voice"):
+    db = SessionLocal()
+    try:
+        appt = db.query(Appointment).filter(Appointment.id == appt_id).first()
+        if appt:
+            name = appt.name
+            service = appt.service
+            time_str = appt.time.strftime("%H:%M") if appt.time else ""
+            
+            db.delete(appt)
+            db.commit()
+
+            # TRIGGER NOTIFICATION
+            notification_payload = {
+                "customerName": name,
+                "service": service,
+                "time": time_str,
+                "status": "deleted"
+            }
+            await notification_manager.broadcast_event("appointment_cancelled", notification_payload, source=source)
+            
+        return {"message": "Deleted"}
     finally:
         db.close()

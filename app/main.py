@@ -11,6 +11,8 @@ from app.models.service import Service
 from app.models.appointment import Appointment
 from app.models.customer import Customer
 from app.models.call_log import CallLog
+from app.models.notification import Notification
+from app.models.manager import Manager
 
 app = FastAPI(
     title="Salon Voice Agent",
@@ -53,9 +55,9 @@ def on_startup():
                 "ON appointments (phone_number, date, time) "
                 "WHERE status = 'booked'"
             ))
-            print("✅ Unique booking index ensured")
+            print("[OK] Unique booking index ensured")
     except Exception as e:
-        print(f"⚠️ Unique index migration skipped: {e}")
+        print(f"[WARN] Unique index migration skipped: {e}")
 
 # ✅ Routes
 app.include_router(call_router)

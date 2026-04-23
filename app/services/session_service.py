@@ -25,37 +25,45 @@ def get_session(session_id: str):
 def _empty_session(session_id: str):
     return {
         "phone_number": session_id,
-        # ── Booking fields (in-progress) ──
+        # ── State Memory (Independent Source of Truth) ──
         "service": None,
         "date": None,
         "time": None,
         "name": None,
         "confirmed": False,
+        "state": "INIT",
+        # ── Transient Flags ──
         "booking_created": False,
-        # ── What the agent is currently expecting from the user ──
-        # Values: "service", "date", "time", "name", "confirmation", None
         "waiting_for": None,
-        # ── Modification: holds DB appointment being changed ──
-        # Set when user says "modify" → cleared on confirm or abandon
-        "modifying_appointment": None,  # dict: {id, service, date, time}
-        # ── Multi-service queue ──
+        "last_error": None,
+        # ── Transactional State ──
+        "modifying_appointment": None,
         "pending_services": [],
-        # ── Carry-forward: last booked date/time (for "same time" in multi-service) ──
         "last_booked_date": None,
         "last_booked_time": None,
-        # ── Pending cancellation: candidates for disambiguation ──
-        # Set when user needs to clarify which appointment to cancel
-        "pending_cancel_candidates": None,  # list of appointment dicts or None
-        # ── Customer name from DB (survives all resets within a call) ──
+        "pending_cancel_candidates": None,
+        # ── Persistent Identity ──
         "db_customer_name": None,
-        # ── Conversation history ──
+        # ── Context Memory (Sliding Window) ──
         "history": [],
         "last_intent": None,
     }
 
 
+def get_state_memory(session_id: str) -> dict:
+    """Return the structured booking state for LLM context."""
+    session = get_session(session_id)
+    return {
+        "service": session.get("service"),
+        "date": session.get("date"),
+        "time": session.get("time"),
+        "name": session.get("name"),
+        "confirmed": session.get("confirmed", False)
+    }
+
+
 def add_to_history(session_id: str, role: str, text: str):
-    """Append a turn. Keeps last MAX_HISTORY turns."""
+    """Append a turn. Keeps last MAX_HISTORY turns (sliding window)."""
     session = get_session(session_id)
     session["history"].append({"role": role, "text": text})
     if len(session["history"]) > MAX_HISTORY:

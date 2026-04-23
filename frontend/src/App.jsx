@@ -11,6 +11,7 @@ import Signup from "./pages/Signup";
 import { Toaster } from "react-hot-toast";
 import { AuthProvider } from "./context/AuthContext";
 import ProtectedRoute from "./components/layout/ProtectedRoute";
+import Profile from "./pages/Profile";
 
 const Layout = ({ children }) => (
   <div className="flex h-screen overflow-hidden bg-background">
@@ -72,6 +73,14 @@ function App() {
             element={
               <ProtectedRoute>
                 <Layout><Settings /></Layout>
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/profile"
+            element={
+              <ProtectedRoute>
+                <Layout><Profile /></Layout>
               </ProtectedRoute>
             }
           />

@@ -24,7 +24,7 @@ async def incoming_call(request: Request):
 
     response = VoiceResponse()
 
-    response.say("Hello! Thanks for calling Samir's Salon. Please continue the conversation in English.")
+    response.say("Thanks for calling Samir's Salon. Please continue the conversation in English.")
 
     connect = response.connect()
 

@@ -22,16 +22,27 @@ const Dashboard = () => {
 
     // Transform logic: tally by date
     const grouped = appointments.reduce((acc, curr) => {
-      // Safely split time assuming ISO or standard format "YYYY-MM-DD ..."
-      const datePart = curr.time ? curr.time.split(" ")[0] : "Unknown";
-      acc[datePart] = (acc[datePart] || 0) + 1;
+      // Group by date instead of time for "Number of bookings on each day" accuracy
+      const dateKey = curr.date || "Unknown";
+      acc[dateKey] = (acc[dateKey] || 0) + 1;
       return acc;
     }, {});
     
-    return Object.entries(grouped).map(([name, bookings]) => ({
-      name,
-      bookings
-    }));
+    // Convert to sorted array with day-of-week labels
+    return Object.entries(grouped)
+      .map(([date, bookings]) => {
+        try {
+          const d = new Date(date);
+          return {
+            name: d.toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short' }),
+            bookings,
+            rawDate: date
+          };
+        } catch (e) {
+          return { name: date, bookings, rawDate: date };
+        }
+      })
+      .sort((a, b) => new Date(a.rawDate) - new Date(b.rawDate));
   }, [analytics, appointments]);
 
   const [aiHighlights, setAiHighlights] = React.useState([]);

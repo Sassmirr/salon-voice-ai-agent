@@ -84,42 +84,47 @@ async def stream_speech(text: str):
 
     try:
         first_chunk = True
-        cache_file = open(cache_path, "wb")
         
         async with _http_client.stream("POST", url, json=payload, headers=headers, params=params, timeout=30.0) as response:
             if response.status_code != 200:
                 body = await response.aread()
                 raise Exception(f"ElevenLabs Error ({response.status_code}): {body.decode()}")
 
-            # 16-bit PCM is 2 bytes per sample. μ-law is 1 byte per sample.
-            # ElevenLabs yields PCM chunks. We convert them to μ-law.
-            async for pcm_chunk in response.aiter_bytes(chunk_size=640): # 640 bytes PCM = 320 samples = 320 bytes μ-law
-                if pcm_chunk:
-                    # Convert PCM (16-bit, 8000Hz) to μ-law (8-bit, 8000Hz)
-                    # lin2ulaw(fragment, width) where width is bytes per sample (2 for 16-bit)
-                    ulaw_chunk = audioop.lin2ulaw(pcm_chunk, 2)
-                    
-                    if first_chunk:
-                        # Logging & 50ms Silence Padding
-                        latency = (time.monotonic() - start_time) * 1000
-                        print(f"⏱️ TTS [First Chunk] in {latency:.0f}ms")
+            # Use a context manager to ensure the file is closed 
+            with open(cache_path, "wb") as cache_file:
+                # 16-bit PCM is 2 bytes per sample. μ-law is 1 byte per sample.
+                # ElevenLabs yields PCM chunks. We convert them to μ-law.
+                async for pcm_chunk in response.aiter_bytes(chunk_size=640): # 640 bytes PCM = 320 samples = 320 bytes μ-law
+                    if pcm_chunk:
+                        # Convert PCM (16-bit, 8000Hz) to μ-law (8-bit, 8000Hz)
+                        ulaw_chunk = audioop.lin2ulaw(pcm_chunk, 2)
                         
-                        # 50ms silence = 400 bytes in μ-law 8000Hz
-                        silence = b'\xff' * 400 
-                        ulaw_chunk = silence + ulaw_chunk
-                        first_chunk = False
-                    
-                    cache_file.write(ulaw_chunk)
-                    yield ulaw_chunk
+                        if first_chunk:
+                            # Logging & 50ms Silence Padding
+                            latency = (time.monotonic() - start_time) * 1000
+                            print(f"⏱️ TTS [First Chunk] in {latency:.0f}ms")
+                            
+                            # 50ms silence = 400 bytes in μ-law 8000Hz
+                            silence = b'\xff' * 400 
+                            ulaw_chunk = silence + ulaw_chunk
+                            first_chunk = False
+                        
+                        cache_file.write(ulaw_chunk)
+                        yield ulaw_chunk
         
-        cache_file.close()
         total_time = (time.monotonic() - start_time) * 1000
         print(f"✅ TTS [Complete] in {total_time:.0f}ms")
 
     except Exception as e:
         print(f"⚠️ ElevenLabs Failed: {e}. Falling back to Deepgram...")
+        
+        # Ensure file is closed before removal (the 'with' block above handles successful cases, 
+        # but if we failed before entering the with block or during it, we might need to check file existence)
         if os.path.exists(cache_path):
-            os.remove(cache_path) # Cleanup failed cache
+            try:
+                os.remove(cache_path) # Cleanup failed/empty cache
+            except Exception as ex:
+                print(f"⚠️ Could not remove failed cache file: {ex}")
         
         async for chunk in _stream_deepgram(text):
             yield chunk

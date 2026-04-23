@@ -33,10 +33,10 @@ def initialize_firebase():
         if all([service_account_info["project_id"], service_account_info["private_key"], service_account_info["client_email"]]):
             cred = credentials.Certificate(service_account_info)
         else:
-            print("❌ Firebase service account credentials not fully configured.")
+            print("[FAIL] Firebase service account credentials not fully configured.")
             return None
 
-    print(f"✅ Firebase Admin initialized for project: {service_account_info.get('project_id') if not service_account_path else 'from file'}")
+    print(f"[OK] Firebase Admin initialized for project: {service_account_info.get('project_id') if not service_account_path else 'from file'}")
     return firebase_admin.initialize_app(cred)
 
 # Initialize on import

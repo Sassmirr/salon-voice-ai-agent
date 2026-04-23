@@ -14,7 +14,7 @@ def get_service_by_name(name: str):
     db = SessionLocal()
     try:
         return db.query(Service).filter(
-            Service.name == name.lower()
+            Service.name.ilike(name.strip())
         ).first()
     finally:
         db.close()

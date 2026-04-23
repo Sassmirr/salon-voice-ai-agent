@@ -128,22 +128,19 @@ def _detect_impossible_date(date_str: str) -> bool:
 def normalize_time(time_str: str):
     """
     Converts time → datetime.time (24-hour)
-
-    Examples:
-    - "5pm" → time(17, 0)
-    - "10:30 am" → time(10, 30)
+    Enforces HOURLY slots only (minutes=0).
     """
     if not time_str:
         return None
 
     time_str = time_str.strip().lower()
-
     parsed = dateparser.parse(time_str)
 
     if not parsed:
         return None
 
-    return parsed.time().replace(second=0, microsecond=0)
+    # Enforce hourly slots for production consistency
+    return parsed.time().replace(minute=0, second=0, microsecond=0)
 
 
 # ─────────────────────────────────────────────────────────
